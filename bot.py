@@ -7,7 +7,7 @@ from pathlib import Path
 from aiogram import F, Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message
+from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 
 TOKEN = os.environ["BOT_TOKEN"]
 HOST = os.environ["HOST"]
@@ -23,6 +23,13 @@ db.execute(
 )
 
 power = None  # True: світло є, False: немає, None: ще не знаємо
+
+STATUS_BUTTON = "Статус"
+keyboard = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text=STATUS_BUTTON)]],
+    resize_keyboard=True,
+    input_field_placeholder="Оберіть дію кнопкою 👇"
+)
 
 
 def power_text():
@@ -47,7 +54,7 @@ async def start(message: Message):
         (message.chat.id, power),
     )
     await message.answer("Привіт! Це бот для перевірки та моніторингу світла в гуртожитку.")
-    await message.answer(f"Зараз: {power_text()}")
+    await message.answer(f"Зараз: {power_text()}", reply_markup=keyboard)
 
 
 @dp.message(Command("stop"))
@@ -57,8 +64,9 @@ async def stop(message: Message):
 
 
 @dp.message(Command("status"))
+@dp.message(F.text == STATUS_BUTTON)
 async def status(message: Message):
-    await message.answer(power_text())
+    await message.answer(f"Зараз: {power_text()}", reply_markup=keyboard)
 
 
 async def notify():
