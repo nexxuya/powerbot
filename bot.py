@@ -4,7 +4,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from aiogram import Bot, Dispatcher
+from aiogram import F, Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
@@ -46,10 +46,8 @@ async def start(message: Message):
         "INSERT OR IGNORE INTO subscribers (chat_id, state) VALUES (?, ?)",
         (message.chat.id, power),
     )
-    await message.answer(
-        f"Ти підписаний на сповіщення про світло.\nЗараз: {power_text()}\n\n"
-        "/status - перевірити стан\n/stop - відписатися"
-    )
+    await message.answer("Привіт! Це бот для перевірки та моніторингу світла в гуртожитку.")
+    await message.answer(f"Зараз: {power_text()}")
 
 
 @dp.message(Command("stop"))
