@@ -12,10 +12,13 @@ from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 
+from stats import calculate_weekly_durations
+
 TOKEN = os.environ["BOT_TOKEN"]
 HOST = os.environ["HOST"]
 DB_PATH = Path(__file__).with_name("subscribers.db")
 KYIV = ZoneInfo("Europe/Kyiv")
+WEEK_SECONDS = 7 * 24 * 60 * 60
 
 bot = Bot(TOKEN)
 dp = Dispatcher()
@@ -40,8 +43,12 @@ changed_at = _row[0] if _row else None
 last_duration = None  # скільки тривав попередній стан (секунди)
 
 STATUS_BUTTON = "Статус"
+WEEK_STATS_BUTTON = "Статистика за тиждень"
 keyboard = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=STATUS_BUTTON)]],
+    keyboard=[[
+        KeyboardButton(text=STATUS_BUTTON),
+        KeyboardButton(text=WEEK_STATS_BUTTON),
+    ]],
     resize_keyboard=True,
     input_field_placeholder="Оберіть дію кнопкою 👇"
 )
@@ -76,6 +83,43 @@ def status_text():
     return f"{head}\nз {fmt_time(changed_at)}, вже {since}"
 
 
+def weekly_stats_text():
+    end_ts = int(time.time())
+    start_ts = end_ts - WEEK_SECONDS
+    previous = db.execute(
+        "SELECT ts, state FROM events WHERE ts <= ? "
+        "ORDER BY ts DESC, rowid DESC LIMIT 1",
+        (start_ts,),
+    ).fetchone()
+    recent = db.execute(
+        "SELECT ts, state FROM events WHERE ts > ? AND ts <= ? "
+        "ORDER BY ts, rowid",
+        (start_ts, end_ts),
+    ).fetchall()
+    history = ([previous] if previous is not None else []) + recent
+    on_seconds, off_seconds, tracked_seconds = calculate_weekly_durations(
+        start_ts, end_ts, history
+    )
+
+    if tracked_seconds == 0:
+        return (
+            "📊 Статистика за останні 7 днів\n"
+            "Поки що немає записаної історії стану світла."
+        )
+
+    text = (
+        "📊 Статистика за останні 7 днів:\n"
+        f"💡 Світло було: {fmt_duration(on_seconds)}\n"
+        f"🔌 Світла не було: {fmt_duration(off_seconds)}"
+    )
+    if tracked_seconds < WEEK_SECONDS:
+        text += (
+            f"\nℹ️ Історія доступна за {fmt_duration(tracked_seconds)}; "
+            "раніше даних немає."
+        )
+    return text
+
+
 def change_text():
     if power:
         text = f"💡 Світло з'явилось о {fmt_time(changed_at)}"
@@ -100,8 +144,12 @@ def set_power(new_state, ts):
 
 
 async def is_online():
+    if os.name == "nt":
+        command = ("ping", "-n", "1", "-w", "3000", HOST)
+    else:
+        command = ("ping", "-c", "1", "-W", "3", HOST)
     process = await asyncio.create_subprocess_exec(
-        "ping", "-c", "1", "-W", "3", HOST,
+        *command,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
     )
@@ -128,6 +176,12 @@ async def stop(message: Message):
 @dp.message(F.text == STATUS_BUTTON)
 async def status(message: Message):
     await message.answer(f"Зараз: {status_text()}", reply_markup=keyboard)
+
+
+@dp.message(Command("week"))
+@dp.message(F.text == WEEK_STATS_BUTTON)
+async def weekly_stats(message: Message):
+    await message.answer(weekly_stats_text(), reply_markup=keyboard)
 
 
 async def notify():
