@@ -10,15 +10,21 @@ from zoneinfo import ZoneInfo
 from aiogram import F, Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
 
-from stats import calculate_weekly_durations
+from stats import calculate_period_durations, get_period_bounds
 
 TOKEN = os.environ["BOT_TOKEN"]
 HOST = os.environ["HOST"]
 DB_PATH = Path(__file__).with_name("subscribers.db")
 KYIV = ZoneInfo("Europe/Kyiv")
-WEEK_SECONDS = 7 * 24 * 60 * 60
 
 bot = Bot(TOKEN)
 dp = Dispatcher()
@@ -43,14 +49,32 @@ changed_at = _row[0] if _row else None
 last_duration = None  # скільки тривав попередній стан (секунди)
 
 STATUS_BUTTON = "Статус"
-WEEK_STATS_BUTTON = "Статистика за тиждень"
+STATISTICS_BUTTON = "Статистика"
+STATISTICS_PERIODS = {
+    "7d": "за останні 7 днів",
+    "3d": "за останні 3 дні",
+    "yesterday": "за вчора",
+    "today": "за сьогодні",
+}
 keyboard = ReplyKeyboardMarkup(
     keyboard=[[
         KeyboardButton(text=STATUS_BUTTON),
-        KeyboardButton(text=WEEK_STATS_BUTTON),
+        KeyboardButton(text=STATISTICS_BUTTON),
     ]],
     resize_keyboard=True,
     input_field_placeholder="Оберіть дію кнопкою 👇"
+)
+statistics_keyboard = InlineKeyboardMarkup(
+    inline_keyboard=[
+        [
+            InlineKeyboardButton(text="За 7 днів", callback_data="stats:7d"),
+            InlineKeyboardButton(text="За 3 дні", callback_data="stats:3d"),
+        ],
+        [
+            InlineKeyboardButton(text="Вчора", callback_data="stats:yesterday"),
+            InlineKeyboardButton(text="Сьогодні", callback_data="stats:today"),
+        ],
+    ]
 )
 
 
@@ -83,9 +107,8 @@ def status_text():
     return f"{head}\nз {fmt_time(changed_at)}, вже {since}"
 
 
-def weekly_stats_text():
-    end_ts = int(time.time())
-    start_ts = end_ts - WEEK_SECONDS
+def statistics_text(period):
+    start_ts, end_ts = get_period_bounds(period, datetime.now(KYIV))
     previous = db.execute(
         "SELECT ts, state FROM events WHERE ts <= ? "
         "ORDER BY ts DESC, rowid DESC LIMIT 1",
@@ -97,22 +120,22 @@ def weekly_stats_text():
         (start_ts, end_ts),
     ).fetchall()
     history = ([previous] if previous is not None else []) + recent
-    on_seconds, off_seconds, tracked_seconds = calculate_weekly_durations(
+    on_seconds, off_seconds, tracked_seconds = calculate_period_durations(
         start_ts, end_ts, history
     )
 
     if tracked_seconds == 0:
         return (
-            "📊 Статистика за останні 7 днів\n"
+            f"📊 Статистика {STATISTICS_PERIODS[period]}\n"
             "Поки що немає записаної історії стану світла."
         )
 
     text = (
-        "📊 Статистика за останні 7 днів:\n"
+        f"📊 Статистика {STATISTICS_PERIODS[period]}:\n"
         f"💡 Світло було: {fmt_duration(on_seconds)}\n"
         f"🔌 Світла не було: {fmt_duration(off_seconds)}"
     )
-    if tracked_seconds < WEEK_SECONDS:
+    if tracked_seconds < end_ts - start_ts:
         text += (
             f"\nℹ️ Історія доступна за {fmt_duration(tracked_seconds)}; "
             "раніше даних немає."
@@ -178,10 +201,37 @@ async def status(message: Message):
     await message.answer(f"Зараз: {status_text()}", reply_markup=keyboard)
 
 
+@dp.message(Command("stats"))
+@dp.message(F.text == STATISTICS_BUTTON)
+async def show_statistics_menu(message: Message):
+    await message.answer(
+        "Оберіть період статистики:",
+        reply_markup=statistics_keyboard,
+    )
+
+
 @dp.message(Command("week"))
-@dp.message(F.text == WEEK_STATS_BUTTON)
 async def weekly_stats(message: Message):
-    await message.answer(weekly_stats_text(), reply_markup=keyboard)
+    await message.answer(
+        statistics_text("7d"),
+        reply_markup=statistics_keyboard,
+    )
+
+
+@dp.callback_query(F.data.startswith("stats:"))
+async def select_statistics_period(callback: CallbackQuery):
+    period = callback.data.removeprefix("stats:")
+    try:
+        text = statistics_text(period)
+    except (KeyError, ValueError):
+        await callback.answer("Невідомий період статистики.", show_alert=True)
+        return
+
+    await callback.answer()
+    await callback.message.edit_text(
+        text,
+        reply_markup=statistics_keyboard,
+    )
 
 
 async def notify():
